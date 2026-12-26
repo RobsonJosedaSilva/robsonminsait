@@ -1,0 +1,10 @@
+# Copie para comum.tfvars (ignorado pelo git)
+subscription_id             = "00000000-0000-0000-0000-000000000000"
+hub_subscription_id         = "00000000-0000-0000-0000-000000000000" # igual à anterior se houver só uma
+state_resource_group        = "rg-tfstate"
+state_storage_account       = "sttfstatefluxocaixa"
+aks_admin_group_ids         = ["00000000-0000-0000-0000-000000000000"]
+ssh_public_key              = "ssh-rsa AAAA..."
+publisher_email             = "ops@exemplo.com"
+appgw_identity_id           = "/subscriptions/.../userAssignedIdentities/id-appgw"
+appgw_certificate_secret_id = "https://<kv>.vault.azure.net/secrets/<cert>"

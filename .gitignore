@@ -1,0 +1,7 @@
+.terraform/
+*.tfstate*
+tfplan
+comum.tfvars
+*.auto.tfvars
+*.pem
+*.pfx

@@ -1,0 +1,12 @@
+# Referência: Projeto_Cloud_Circuit_Breaker_Azure. Ajustar após testes de carga.
+circuitBreaker:        # estado local por instância e por dependência
+  failureRatio: 0.5
+  samplingDurationSeconds: 20
+  minimumThroughput: 4
+  breakDurationSeconds: 15
+dependencies:
+  http:       { totalTimeoutMs: 3000, attemptTimeoutMs: 1000, retries: 1, retryDelayMs: 150 }
+  postgresql: { totalTimeoutMs: 3000, attemptTimeoutMs: 1000, retries: 1, retryDelayMs: 150 }  # retry somente em leitura
+  servicebus: { totalTimeoutMs: 3000, attemptTimeoutMs: 1000, retries: 1, retryDelayMs: 150 }
+  redis:      { totalTimeoutMs: 250,  attemptTimeoutMs: 100,  retries: 1, retryDelayMs: 20 }   # proposta, fora do documento
+redisFallbackMaxConcurrencyPerPod: 20   # proposta, protege o banco compartilhado

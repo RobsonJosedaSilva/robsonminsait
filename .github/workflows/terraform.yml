@@ -1,0 +1,197 @@
+name: terraform
+on:
+  pull_request:
+    branches: [devqa, uat, prod]
+  push:
+    branches: [devqa, uat, prod]
+    paths: ["terraform/**", ".github/workflows/terraform.yml"]
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  qualidade:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.17.2
+          terraform_wrapper: false
+      - run: terraform fmt -check -recursive terraform
+      - name: Validate e testes
+        run: |
+          terraform -chdir=terraform/modules/tags init
+          terraform -chdir=terraform/modules/tags test
+          for s in hub workload; do
+            terraform -chdir=terraform/stacks/$s init -backend=false
+            terraform -chdir=terraform/stacks/$s validate
+          done
+          terraform -chdir=terraform/stacks/hub test -var-file=../../envs/hub.tfvars
+          for e in devqa uat prod; do
+            terraform -chdir=terraform/stacks/workload test -var-file=../../envs/$e.tfvars
+          done
+      - uses: terraform-linters/setup-tflint@v4
+      - run: tflint --chdir=terraform --recursive
+      - uses: bridgecrewio/checkov-action@v12
+        with:
+          directory: terraform
+          framework: terraform
+          soft_fail: true # tornar bloqueante após tratar os apontamentos
+
+  hub-plan:
+    if: github.event_name == 'push' && github.ref_name == 'prod'
+    needs: qualidade
+    runs-on: self-hosted
+    environment: hub-plan
+    env:
+      ARM_USE_OIDC: "true"
+      ARM_USE_AZUREAD: "true"
+      ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ vars.HUB_SUBSCRIPTION_ID }}
+      TF_VAR_subscription_id: ${{ vars.HUB_SUBSCRIPTION_ID }}
+      TF_VAR_ssh_public_key: ${{ vars.SSH_PUBLIC_KEY }}
+      TF_VAR_onprem_public_ip: ${{ vars.ONPREM_PUBLIC_IP }}
+      TF_VAR_onprem_cidrs: ${{ vars.ONPREM_CIDRS }}
+      TF_VAR_vpn_shared_key: ${{ secrets.VPN_SHARED_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.17.2
+          terraform_wrapper: false
+      - name: Plan
+        run: |
+          terraform -chdir=terraform/stacks/hub init \
+            -backend-config="subscription_id=${{ vars.HUB_SUBSCRIPTION_ID }}" \
+            -backend-config="resource_group_name=${{ vars.TFSTATE_RG }}" \
+            -backend-config="storage_account_name=${{ vars.TFSTATE_SA }}" \
+            -backend-config="container_name=tfstate" \
+            -backend-config="key=hub.tfstate"
+          terraform -chdir=terraform/stacks/hub plan -var-file=../../envs/hub.tfvars -out=tfplan
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tfplan-hub
+          path: terraform/stacks/hub/tfplan
+          retention-days: 1
+
+  hub-apply:
+    if: ${{ !cancelled() && needs.hub-plan.result == 'success' }}
+    needs: hub-plan
+    runs-on: self-hosted
+    environment: hub # aprovação configurada no GitHub
+    concurrency: tf-hub
+    env:
+      ARM_USE_OIDC: "true"
+      ARM_USE_AZUREAD: "true"
+      ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ vars.HUB_SUBSCRIPTION_ID }}
+      TF_VAR_subscription_id: ${{ vars.HUB_SUBSCRIPTION_ID }}
+      TF_VAR_ssh_public_key: ${{ vars.SSH_PUBLIC_KEY }}
+      TF_VAR_onprem_public_ip: ${{ vars.ONPREM_PUBLIC_IP }}
+      TF_VAR_onprem_cidrs: ${{ vars.ONPREM_CIDRS }}
+      TF_VAR_vpn_shared_key: ${{ secrets.VPN_SHARED_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.17.2
+          terraform_wrapper: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: tfplan-hub
+          path: terraform/stacks/hub
+      - name: Apply
+        run: |
+          terraform -chdir=terraform/stacks/hub init \
+            -backend-config="subscription_id=${{ vars.HUB_SUBSCRIPTION_ID }}" \
+            -backend-config="resource_group_name=${{ vars.TFSTATE_RG }}" \
+            -backend-config="storage_account_name=${{ vars.TFSTATE_SA }}" \
+            -backend-config="container_name=tfstate" \
+            -backend-config="key=hub.tfstate"
+          terraform -chdir=terraform/stacks/hub apply tfplan
+
+  workload-plan:
+    if: ${{ !cancelled() && github.event_name == 'push' && needs.qualidade.result == 'success' && needs.hub-apply.result != 'failure' && needs.hub-plan.result != 'failure' }}
+    needs: [qualidade, hub-plan, hub-apply]
+    runs-on: self-hosted
+    environment: ${{ github.ref_name }}-plan
+    env:
+      ARM_USE_OIDC: "true"
+      ARM_USE_AZUREAD: "true"
+      ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      TF_VAR_subscription_id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      TF_VAR_ssh_public_key: ${{ vars.SSH_PUBLIC_KEY }}
+      TF_VAR_hub_subscription_id: ${{ vars.HUB_SUBSCRIPTION_ID }}
+      TF_VAR_state_resource_group: ${{ vars.TFSTATE_RG }}
+      TF_VAR_state_storage_account: ${{ vars.TFSTATE_SA }}
+      TF_VAR_aks_admin_group_ids: ${{ vars.AKS_ADMIN_GROUP_IDS }}
+      TF_VAR_publisher_email: ${{ vars.PUBLISHER_EMAIL }}
+      TF_VAR_appgw_identity_id: ${{ vars.APPGW_IDENTITY_ID }}
+      TF_VAR_appgw_certificate_secret_id: ${{ vars.APPGW_CERT_SECRET_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.17.2
+          terraform_wrapper: false
+      - name: Plan
+        run: |
+          terraform -chdir=terraform/stacks/workload init \
+            -backend-config="subscription_id=${{ vars.HUB_SUBSCRIPTION_ID }}" \
+            -backend-config="resource_group_name=${{ vars.TFSTATE_RG }}" \
+            -backend-config="storage_account_name=${{ vars.TFSTATE_SA }}" \
+            -backend-config="container_name=tfstate" \
+            -backend-config="key=${{ github.ref_name }}.tfstate"
+          terraform -chdir=terraform/stacks/workload plan -var-file=../../envs/${{ github.ref_name }}.tfvars -out=tfplan
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tfplan-workload
+          path: terraform/stacks/workload/tfplan
+          retention-days: 1
+
+  workload-apply:
+    if: ${{ !cancelled() && needs.workload-plan.result == 'success' }}
+    needs: workload-plan
+    runs-on: self-hosted
+    environment: ${{ github.ref_name }} # aprovação configurada no GitHub
+    concurrency: tf-${{ github.ref_name }}
+    env:
+      ARM_USE_OIDC: "true"
+      ARM_USE_AZUREAD: "true"
+      ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      TF_VAR_subscription_id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      TF_VAR_ssh_public_key: ${{ vars.SSH_PUBLIC_KEY }}
+      TF_VAR_hub_subscription_id: ${{ vars.HUB_SUBSCRIPTION_ID }}
+      TF_VAR_state_resource_group: ${{ vars.TFSTATE_RG }}
+      TF_VAR_state_storage_account: ${{ vars.TFSTATE_SA }}
+      TF_VAR_aks_admin_group_ids: ${{ vars.AKS_ADMIN_GROUP_IDS }}
+      TF_VAR_publisher_email: ${{ vars.PUBLISHER_EMAIL }}
+      TF_VAR_appgw_identity_id: ${{ vars.APPGW_IDENTITY_ID }}
+      TF_VAR_appgw_certificate_secret_id: ${{ vars.APPGW_CERT_SECRET_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.17.2
+          terraform_wrapper: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: tfplan-workload
+          path: terraform/stacks/workload
+      - name: Apply
+        run: |
+          terraform -chdir=terraform/stacks/workload init \
+            -backend-config="subscription_id=${{ vars.HUB_SUBSCRIPTION_ID }}" \
+            -backend-config="resource_group_name=${{ vars.TFSTATE_RG }}" \
+            -backend-config="storage_account_name=${{ vars.TFSTATE_SA }}" \
+            -backend-config="container_name=tfstate" \
+            -backend-config="key=${{ github.ref_name }}.tfstate"
+          terraform -chdir=terraform/stacks/workload apply tfplan

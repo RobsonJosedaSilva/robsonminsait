@@ -1,0 +1,9 @@
+output "resource_group_name" { value = module.rg.name }
+output "vnet_id" { value = module.network.id }
+output "vnet_name" { value = module.network.name }
+output "firewall_private_ip" { value = module.firewall.private_ip }
+output "acr_id" { value = module.acr.id }
+output "dns_zone_ids" { value = module.private_dns.zone_ids }
+output "internal_domain" { value = var.internal_domain }
+output "bastion_cidr" { value = local.subnets["AzureBastionSubnet"].cidr }
+output "runner_cidr" { value = local.subnets["snet-runners"].cidr }
